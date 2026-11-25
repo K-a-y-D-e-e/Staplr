@@ -9,12 +9,25 @@ Staplr is an AI-powered assistant designed to enhance productivity by providing 
 
 ## ✨ Features
 
-- 📢 **Text-to-Speech:** Converts text and Word documents into speech.
-- ⏰ **Reminders:** Set up reminders for important tasks.
-- 📊 **EDA Analysis:** Perform exploratory data analysis on datasets.
-- ✉️ **Email Assistance:** Helps in drafting and managing emails.
-- 📂 **File Handling:** Supports reading and writing DOCX and CSV files.
-- 🆘 **Help Menu:** Provides guidance on how to use Staplr effectively.
+- 📢 **Text-to-Speech:** Speaks any text, or reads Word and CSV files aloud in the background. Stop ends it after the current sentence.
+- ⏰ **Reminders & Events:** Reminders are spoken and shown on screen while Staplr is open.
+- 📊 **EDA Analysis:** Summary statistics, missing values and a correlation heatmap for CSV files.
+- ✉️ **Email Assistance:** 11 ready-made email templates and phrase completion.
+- 📂 **File Handling:** Reads DOCX and CSV files.
+- 💬 **AI Chat:** Answers anything else with Mistral, running locally through Ollama (optional).
+- 🆘 **Help Menu:** Shows every command inside the app.
+
+### What to type
+
+| To do this | Type |
+|---|---|
+| Speak text | `Speak hello there` |
+| Read the attached file | `Read this file` |
+| Set a reminder | `Remind me of lunch at 1:30 pm` |
+| Add an event | `Add event team meeting at 15:00` |
+| Get an email template | `Write a leave request email` |
+| Finish a phrase | `Complete please find attached` |
+| Analyse a CSV | `Perform EDA on this file` |
 
 ## 🛠️ Installation
 
@@ -27,7 +40,9 @@ Staplr is an AI-powered assistant designed to enhance productivity by providing 
 
 ### 2️⃣ Install Dependencies
 
-Make sure you have Python installed (>=3.8). Install the required Python libraries:
+**Windows:** just double-click `run_staplr.bat`. The first run installs everything into a `.venv` folder, and after that it starts Staplr straight away.
+
+**Manually:** make sure you have Python installed (>=3.9), then run:
 
 ```sh
 pip install -r requirements.txt
@@ -35,26 +50,30 @@ pip install -r requirements.txt
 
 ### 3️⃣ Install & Setup Ollama
 
-Staplr uses Ollama for AI capabilities. Follow these steps:
+Ollama is only needed for AI chat. Reminders, speech, file reading, EDA and email templates work without it.
 
 1. **Download and install Ollama:** [Ollama Download](https://ollama.com/download)
 2. Open **Windows PowerShell** and run:
    ```sh
    ollama pull mistral
    ```
-3. Once downloaded, start Ollama:
-   ```sh
-   ollama run mistral
-   ```
-   ⚠️ *Keep Ollama running in the background, or Staplr won't work!*
+3. Keep the Ollama app running in the background. If it isn't running, start it with `ollama serve`.
 
 ## ▶️ Running Staplr
 
-After setting up everything, run the UI script:
+Double-click `run_staplr.bat`, or run the UI script:
 
 ```sh
 python staplr_ui.py
 ```
+
+To use it without a window, run `python staplr.py`.
+
+## Troubleshooting
+
+- **"AI chat needs Ollama":** start the Ollama app, and run `ollama pull mistral` if you haven't yet. Everything else works without it.
+- **"An Application Control policy has blocked this file":** Windows Smart App Control can block a file that the `ollama` Python package depends on. Staplr no longer uses that package, so make sure you have the latest version.
+- **Something else went wrong:** errors are recorded in `output.log`, next to the app.
 
 ## 📸 Screenshots 
 ![image](https://github.com/user-attachments/assets/69848085-7585-4d59-976e-90b9e2a91b80)

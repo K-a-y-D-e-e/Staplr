@@ -1,88 +1,151 @@
+import os
+import queue
+import threading
 import customtkinter as ctk
-import tkinter as tk
 from tkinter import filedialog
-from staplr import process_staplr_query  # Handles user queries
+from staplr import EXIT_MESSAGE, is_eda_query, process_staplr_query, start_reminder_thread  # Handles user queries
 from file_handler import process_file  # Extracts file content
-from text_to_speech import speak_text  # Reads text aloud
+from logger import setup_logger
+from text_to_speech import speak_text, stop_speaking  # Reads text aloud
 
 # Set UI Theme
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
+MAX_PREVIEW_CHARS = 5000  # Keeps big attachments from flooding the window
+
 class StaplrUI(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.last_file_content = None  # Store last attached file content
-        self.file_name = None  # Store file name for reference
+        self.file_path = None  # Store file path for reference
+        self.messages = queue.Queue()  # Text from background threads, shown by the UI thread
+        self.busy = False
 
         self.title("Staplr Assistant")
-        self.geometry("600x450")
+        self.geometry("760x520")
+        self.minsize(620, 400)
 
         # Input Field
         self.input_box = ctk.CTkEntry(self, placeholder_text="Ask Staplr...")
         self.input_box.pack(pady=10, fill="x", padx=20)
         self.input_box.bind("<Return>", lambda event: self.process_input())  # Bind Enter key
 
-        # Output Display
-        self.output_box = ctk.CTkTextbox(self, height=200)
+        # Output Display (fixed-width font so EDA tables line up)
+        self.output_box = ctk.CTkTextbox(self, height=200, wrap="word", font=("Consolas", 13))
         self.output_box.pack(pady=10, fill="both", expand=True, padx=20)
 
         # Button Frame
         self.button_frame = ctk.CTkFrame(self)
         self.button_frame.pack(pady=10, fill="x", padx=20)
 
-        # Buttons
-        self.submit_btn = ctk.CTkButton(self.button_frame, text="Send", command=self.process_input)
-        self.submit_btn.pack(side="left", padx=10)
-
-        self.attach_btn = ctk.CTkButton(self.button_frame, text="Attach File", command=self.attach_file)
-        self.attach_btn.pack(side="left", padx=10)
-
-        self.read_btn = ctk.CTkButton(self.button_frame, text="Read Aloud", command=self.read_aloud)
-        self.read_btn.pack(side="left", padx=10)
-
-        self.clear_btn = ctk.CTkButton(self.button_frame, text="Clear", command=self.clear_output)
-        self.clear_btn.pack(side="left", padx=10)
-
-        self.help_btn = ctk.CTkButton(self.button_frame, text="Help", command=self.show_help)
-        self.help_btn.pack(side="left", padx=10)    
+        # Buttons share the width equally so none is pushed off the window
+        self.submit_btn = self.add_button(0, "Send", self.process_input)
+        self.attach_btn = self.add_button(1, "Attach File", self.attach_file)
+        self.read_btn = self.add_button(2, "Read Aloud", self.read_aloud)
+        self.stop_btn = self.add_button(3, "Stop", stop_speaking)
+        self.clear_btn = self.add_button(4, "Clear", self.clear_output)
+        self.help_btn = self.add_button(5, "Help", self.show_help)
 
         # File Label
         self.file_label = ctk.CTkLabel(self, text="No file selected", text_color="lightgray")
         self.file_label.pack(pady=5)
 
+        start_reminder_thread(on_reminder=lambda message: self.messages.put(("reminder", message)))
+        self.poll_messages()
+
+    def add_button(self, column, text, command):
+        button = ctk.CTkButton(self.button_frame, text=text, command=command, width=80)
+        button.grid(row=0, column=column, padx=5, pady=5, sticky="ew")
+        self.button_frame.grid_columnconfigure(column, weight=1, uniform="buttons")
+        return button
+
+    def poll_messages(self):
+        """Shows results from background threads (Tkinter may only be used from this thread)."""
+        while not self.messages.empty():
+            kind, text = self.messages.get()
+            if kind == "reminder":
+                self.display_output(f"⏰ {text}\n")
+            else:
+                self.display_output(f"Staplr: {text}\n")
+                self.set_busy(False)
+                if text == EXIT_MESSAGE:
+                    self.destroy()
+                    return
+        self.after(100, self.poll_messages)
+
+    def set_busy(self, busy):
+        self.busy = busy
+        self.submit_btn.configure(state="disabled" if busy else "normal", text="Thinking..." if busy else "Send")
+
     def attach_file(self):
-        """Opens file dialog to select a Word (.docx) file and stores the content."""
-        file_path = filedialog.askopenfilename(filetypes=[("Word Documents", "*.docx")])
+        """Opens file dialog to select a Word or CSV file and stores the content."""
+        file_path = filedialog.askopenfilename(
+            parent=self,
+            filetypes=[("Word and CSV files", "*.docx *.csv"), ("Word Documents", "*.docx"), ("CSV Files", "*.csv")],
+        )
         if file_path:
-            self.file_name = file_path.split("/")[-1]  # Extract file name
-            self.file_label.configure(text=f"Selected: {self.file_name}")
-            self.last_file_content = process_file(file_path)  # Store the file content
-            self.display_output(f"\n📂 File Attached: {self.file_name}\n\n{self.last_file_content}\n")
+            self.load_file(file_path)
+
+    def load_file(self, file_path):
+        content = process_file(file_path)
+        if content.startswith("⚠️"):  # Couldn't be read; keep the previous attachment
+            self.display_output(f"{content}\n")
+            return
+
+        file_name = os.path.basename(file_path)
+        self.file_path = file_path
+        self.last_file_content = content
+        self.file_label.configure(text=f"Selected: {file_name}")
+        preview = content
+        if len(content) > MAX_PREVIEW_CHARS:
+            preview = content[:MAX_PREVIEW_CHARS] + "\n... (preview shortened)"
+        self.display_output(f"📂 File Attached: {file_name}\n\n{preview}\n")
+
+    def start_reading(self):
+        """Starts reading the attached file and returns the message to show."""
+        if not self.last_file_content:
+            return "⚠️ No file attached. Please attach a file first."
+        stop_speaking()  # Pressing it twice restarts instead of reading twice
+        speak_text(self.last_file_content)
+        return "📖 Reading the attached file..."
 
     def read_aloud(self):
         """Uses TTS to read the attached file out loud."""
-        if self.last_file_content:
-            speak_text(self.last_file_content)  # Pass the extracted text to TTS
-            self.display_output("📖 Reading the attached file...")
-        else:
-            self.display_output("⚠️ No file attached. Please attach a file first.")
+        self.display_output(self.start_reading())
+
+    def choose_csv(self):
+        """Uses the attached CSV if there is one, otherwise asks for a file."""
+        if self.file_path and self.file_path.lower().endswith(".csv"):
+            return self.file_path
+        return filedialog.askopenfilename(parent=self, filetypes=[("CSV Files", "*.csv")])
 
     def process_input(self):
         """Handles user queries."""
         user_input = self.input_box.get().strip()
+        if not user_input or self.busy:
+            return
+
+        self.input_box.delete(0, "end")
+        self.display_output(f"You: {user_input}")
 
         if user_input.lower() in ["read this file", "read this file for me", "read it aloud"]:
-            if self.last_file_content:
-                speak_text(self.last_file_content)  # Read the file aloud
-                response = "📖 Reading the attached file..."
-            else:
-                response = "⚠️ No file attached. Please attach a file first."
-        else:
-            response = process_staplr_query(user_input)
+            self.display_output(f"Staplr: {self.start_reading()}\n")
+            return
 
-        self.display_output(f"You: {user_input}\nStaplr: {response}\n")
-        self.input_box.delete(0, "end")
+        csv_path = None
+        if is_eda_query(user_input):
+            csv_path = self.choose_csv()
+            if not csv_path:
+                self.display_output("Staplr: ⚠️ No file selected.\n")
+                return
+
+        # Run in the background so the window never freezes
+        self.set_busy(True)
+        threading.Thread(target=self.answer, args=(user_input, csv_path), daemon=True).start()
+
+    def answer(self, user_input, csv_path):
+        self.messages.put(("answer", process_staplr_query(user_input, csv_path)))
 
     def clear_output(self):
         """Clears the output display."""
@@ -96,20 +159,20 @@ class StaplrUI(ctk.CTk):
     def show_help(self):
         """Displays the available features and how to use them."""
         help_text = (
-            "📌 **Staplr Features:**\n"
-            "- 🔊 **Text to Speech**: Reads aloud text from attached documents.\n"
-            "- ⏰ **Setting/Scheduling a Reminder**: Use 'Remind me of <event> at <HH:MM>' to schedule reminders.\n"
-            "- ✉️ **Helps With Writing an Email**: Provides email suggestions.\n"
-            "- 📊 **EDA Analysis**: Performs exploratory data analysis on CSV files.\n\n"
-            "📢 **Prompt Guidelines:**\n"
-            "- Use 'Read this file' to have the document read aloud.\n"
-            "- Use 'Perform EDA on this file' to analyze a CSV file.\n"
-            "- Use 'Remind me of <event> at <HH:MM>' to set a reminder.\n"
-            "- Ask in natural language for email suggestions."
+            "📌 Staplr Features and what to type:\n"
+            "- 🔊 Read a document: attach a .docx or .csv, then 'Read this file'. Stop ends it after the current sentence.\n"
+            "- 🎤 Speak text: 'Speak <text>' or 'Repeat after me <text>'\n"
+            "- ⏰ Reminder: 'Remind me of <event> at <HH:MM>' (5:30 pm works too; keep Staplr open)\n"
+            "- 📅 Event: 'Add event <description> at <HH:MM>'\n"
+            "- ✉️ Email template: 'Write a leave request email'\n"
+            "- ✍️ Finish a phrase: 'Complete please find attached'\n"
+            "- 📊 Analyse a CSV: 'Perform EDA on this file'\n"
+            "- 💬 Anything else is answered by the AI (needs Ollama running)\n"
         )
         self.display_output(help_text)
 
 # Run UI
 if __name__ == "__main__":
+    setup_logger()
     app = StaplrUI()
     app.mainloop()

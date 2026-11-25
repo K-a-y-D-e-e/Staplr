@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+output.log
+eda_correlation_heatmap.png
+events.json.tmp
+events.json.corrupt

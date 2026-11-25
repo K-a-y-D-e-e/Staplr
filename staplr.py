@@ -1,127 +1,136 @@
+import logging
+import re
+import sys
 import threading
-import datetime
-import os
-import csv
-import docx
-from ai_assistant import chat_with_mistral
-from calendar_sync import add_event, check_reminders
-from text_to_speech import speak_text
-from email_helper import suggest_email_template, autocomplete_sentence
-from file_handler import process_file  # Import file processing functions
-from tkinter import filedialog
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
+from ai_assistant import AIUnavailableError, chat_with_mistral
+from calendar_sync import add_event, check_reminders, next_occurrence, parse_time
+from eda_analysis import perform_eda
+from email_helper import TEMPLATE_TYPES, autocomplete_sentence, find_template_type, suggest_email_template
+from logger import setup_logger
+from text_to_speech import speak_text, wait_until_done
+
+EXIT_MESSAGE = "👋 Exiting Staplr."
+REMINDER_PATTERN = re.compile(r"remind me (?:of|to|about)\b(.*)", re.IGNORECASE | re.DOTALL)
+EVENT_PATTERN = re.compile(r"add event\b(.*)", re.IGNORECASE | re.DOTALL)
+SPEAK_PATTERN = re.compile(r"(?:speak|repeat after me)\b[\s:,]*(.*)", re.IGNORECASE | re.DOTALL)
+COMPLETE_PATTERN = re.compile(r"(?:auto)?complete\b[\s:,]*(.*)", re.IGNORECASE | re.DOTALL)
+EMAIL_PATTERN = re.compile(r"\b(e-?mails?|mail|template)\b", re.IGNORECASE)
+
 
 # Start reminder checking in a separate thread
-def start_reminder_thread():
-    reminder_thread = threading.Thread(target=check_reminders, daemon=True)
+def start_reminder_thread(on_reminder=print):
+    reminder_thread = threading.Thread(target=check_reminders, args=(on_reminder,), daemon=True)
     reminder_thread.start()
 
-def perform_eda(file_path):
-    """Performs basic EDA on the given CSV file and returns a summary."""
+
+def is_eda_query(query):
+    return query.strip().lower().startswith("perform eda")
+
+
+def choose_csv_file():
+    """Opens a file dialog (terminal mode has no window of its own, so hide the blank one)."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
     try:
-        df = pd.read_csv(file_path)
-        numeric_df = df.select_dtypes(include=['number'])
-        if numeric_df.empty:
-            return "⚠️ No numeric data available for EDA."
+        return filedialog.askopenfilename(parent=root, filetypes=[("CSV Files", "*.csv")])
+    finally:
+        root.destroy()
 
-        summary = numeric_df.describe().to_string()
-        missing_values = df.isnull().sum().to_string()
-        correlation_matrix = numeric_df.corr()
-        heatmap_path = "eda_correlation_heatmap.png"
-        
-        plt.figure(figsize=(10, 6))
-        sns.heatmap(correlation_matrix, annot=True, cmap="coolwarm", fmt=".2f")
-        plt.title("Correlation Heatmap")
-        plt.savefig(heatmap_path)
-        plt.close()
 
-        return f"📊 **EDA Summary:**\n\n{summary}\n\n🔍 **Missing Values:**\n{missing_values}\n\n📌 Correlation heatmap saved as '{heatmap_path}'"
+def schedule(text, reminder):
+    """Handles '<description> at <time>' for both reminders and events."""
+    example = "Remind me of <event> at <HH:MM>" if reminder else "Add event <description> at <HH:MM>"
+    description, separator, time_text = text.rpartition(" at ")  # Last " at ", so "Meet at HQ at 10:00" works
+    description = description.strip()
+    if not separator or not description:
+        return f"⚠️ Invalid format. Try: '{example}'"
 
-    except Exception as e:
-        return f"⚠️ Error processing EDA: {str(e)}"
-
-def read_word_document(file_path):
-    """Reads text from a .docx file."""
     try:
-        doc = docx.Document(file_path)
-        text = "\n".join([para.text for para in doc.paragraphs])
-        return text if text.strip() else "The document is empty."
-    except Exception as e:
-        return f"Error reading Word document: {e}"
+        when = next_occurrence(parse_time(time_text))
+    except ValueError:
+        return f"⚠️ I couldn't understand the time '{time_text.strip()}'. Use something like 17:30 or 5:30 pm."
 
-def read_csv_file(file_path):
-    """Reads content from a CSV file."""
+    time_str = when.strftime("%H:%M")
+    add_event(when.strftime("%Y-%m-%d"), time_str, "30 mins", description, reminder=reminder)
+
+    day = "" if when.date() == when.today().date() else " tomorrow"
+    if reminder:
+        return f"✅ Reminder set for '{description}' at {time_str}{day}."
+    return f"✅ Event '{description}' added at {time_str}{day}."
+
+
+def process_staplr_query(query, csv_path=None):
+    """Answers a query. csv_path is the file to analyse, if one was already chosen."""
+    query = query.strip()
+    if not query:
+        return "⚠️ Please type something first."
+
     try:
-        with open(file_path, newline='', encoding='utf-8') as csvfile:
-            reader = csv.reader(csvfile)
-            data = "\n".join([", ".join(row) for row in reader])
-        return data if data.strip() else "The CSV file is empty."
-    except Exception as e:
-        return f"Error reading CSV file: {e}"
+        if is_eda_query(query):
+            csv_path = csv_path or choose_csv_file()
+            return perform_eda(csv_path) if csv_path else "⚠️ No file selected."
 
-def process_staplr_query(query):
-    query = query.lower()
+        if match := REMINDER_PATTERN.match(query):
+            return schedule(match.group(1), reminder=True)
 
-    if query.startswith("perform eda on this file"):
-        file_path = filedialog.askopenfilename(filetypes=[("CSV Files", "*.csv")])
-        if not file_path:
-            return "⚠️ No file selected."
-        return perform_eda(file_path)
-    
-    elif query.startswith("remind me of"):
-        try:
-            parts = query.replace("remind me of", "").strip().split(" at ")
-            if len(parts) == 2:
-                description, time_str = parts[0].strip(), parts[1].strip()
-                date = datetime.datetime.now().strftime("%Y-%m-%d")
-                duration = "30 mins"
-                add_event(date, time_str, duration, description, reminder=True)
-                return f"✅ Reminder set for '{description}' at {time_str}."
-            else:
-                return "⚠️ Invalid format. Try: 'Remind me of <event> at <HH:MM>'"
-        except Exception as e:
-            return f"❌ Error setting reminder: {e}"
-    
-    elif query.startswith("add event"):
-        try:
-            parts = query.replace("add event", "").strip().split(" at ")
-            if len(parts) == 2:
-                description, time_str = parts[0].strip(), parts[1].strip()
-                date = datetime.datetime.now().strftime("%Y-%m-%d")
-                duration = "30 mins"
-                add_event(date, time_str, duration, description, reminder=False)
-                return f"✅ Event '{description}' added at {time_str}."
-            else:
-                return "⚠️ Invalid format. Try: 'Add event <description> at <HH:MM>'"
-        except Exception as e:
-            return f"❌ Error adding event: {e}"
-    
-    elif query.startswith("speak") or query.startswith("repeat after me"):
-        text_to_speak = query.replace("speak", "").replace("repeat after me", "").strip()
-        if text_to_speak:
+        if match := EVENT_PATTERN.match(query):
+            return schedule(match.group(1), reminder=False)
+
+        if match := SPEAK_PATTERN.match(query):
+            text_to_speak = match.group(1).strip()
+            if not text_to_speak:
+                return "⚠️ No text provided to speak."
             speak_text(text_to_speak)
             return f"🎤 Speaking: {text_to_speak}"
-        return "⚠️ No text provided to speak."
-    
-    elif query == "exit":
-        return "👋 Exiting Staplr."
-    
-    else:
-        return "⚠️ I can only assist with predefined functions."
-    
+
+        if match := COMPLETE_PATTERN.match(query):
+            suggestion = autocomplete_sentence(match.group(1))
+            if not suggestion.startswith("Could not find"):
+                return suggestion  # Unknown phrases go on to the AI below
+
+        if query.lower() == "exit":
+            return EXIT_MESSAGE
+
+        is_email = EMAIL_PATTERN.search(query)
+        if is_email and (template_type := find_template_type(query)):
+            return f"✉️ Here's a {template_type} template:\n\n{suggest_email_template(template_type)}"
+
+        try:
+            return chat_with_mistral(query)
+        except AIUnavailableError as e:
+            if is_email:
+                return f"{e}\n\n✉️ Built-in email templates: {', '.join(TEMPLATE_TYPES)}.\nTry: 'Write a leave request email'."
+            return str(e)
+
+    except Exception as e:
+        logging.exception("Query failed: %r", query)
+        return f"❌ Something went wrong: {e}"
+
+
 # Main function to run Staplr in terminal mode
 def main():
+    setup_logger()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # Older consoles can't print emoji
     start_reminder_thread()
 
     while True:
-        user_input = input("Ask Staplr: ").strip()
+        try:
+            user_input = input("Ask Staplr: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
         response = process_staplr_query(user_input)
         print(response)
 
-        if response == "👋 Exiting Staplr.":
+        if response == EXIT_MESSAGE:
             break
+
+    wait_until_done()
+
 
 if __name__ == "__main__":
     main()

@@ -1,9 +1,11 @@
-pip install pandas #For data handling and analysis.
-pip install matplotlib #For plotting graphs.
-pip install seaborn #For statistical data visualization.
-pip install customtkinter #For enhanced Tkinter UI.
-pip install pyttsx3 #For text-to-speech functionality.
-pip install python-docx #For working with Word documents.
-pip install ollama #For AI-related operations.
- 
-#Since threading, datetime, os, csv, json, tkinter, and time are built-in Python libraries, they don’t require installation.
+# Install with: pip install -r requirements.txt
+pandas          # Data handling and analysis
+matplotlib      # Plotting graphs
+seaborn         # Statistical data visualization
+customtkinter   # Enhanced Tkinter UI
+pyttsx3         # Text-to-speech
+python-docx     # Word documents
+
+# The "ollama" package is deliberately not listed. Staplr talks to the Ollama
+# app over its local HTTP API instead, because the package depends on
+# pydantic_core, a DLL that Windows Smart App Control can block.

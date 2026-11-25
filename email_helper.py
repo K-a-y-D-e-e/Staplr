@@ -1,3 +1,5 @@
+import re
+
 def suggest_email_template(template_type):
     """Suggests an email template based on the requested type."""
     
@@ -122,7 +124,21 @@ Best,
 [Your Name]"""
     }
 
-    return templates.get(template_type.lower(), "Template not found. Available types: formal, informal, job application, meeting request, follow-up, leave request, apology, client proposal, project update, resignation, thank you.")
+    return templates.get(template_type.lower(), f"Template not found. Available types: {', '.join(TEMPLATE_TYPES)}.")
+
+TEMPLATE_TYPES = (
+    "formal", "informal", "job application", "meeting request", "follow-up", "leave request",
+    "apology", "client proposal", "project update", "resignation", "thank you",
+)
+
+def find_template_type(text):
+    """Returns the template type mentioned in the text, or None."""
+    normalized = re.sub(r"[-\s]+", " ", text.lower())
+    # Specific types first, so "formal resignation email" gives the resignation template
+    for template_type in sorted(TEMPLATE_TYPES, key=lambda t: t in ("formal", "informal")):
+        if re.search(rf"\b{template_type.replace('-', ' ')}\b", normalized):
+            return template_type
+    return None
 
 def autocomplete_sentence(partial_text):
     """Autocompletes common business email phrases."""
@@ -130,10 +146,10 @@ def autocomplete_sentence(partial_text):
     suggestions = {
         "thank you for": "Thank you for your time and consideration. Looking forward to your response.",
         "looking forward to": "Looking forward to working with you and your team on this project.",
-        "I hope": "I hope this email finds you well and in good health.",
+        "i hope": "I hope this email finds you well and in good health.",
         "as per our discussion": "As per our discussion, I have attached the necessary documents for your review.",
         "please find attached": "Please find attached the requested documents for your review.",
         "let me know": "Let me know if you have any questions or need further information."
     }
 
-    return suggestions.get(partial_text.lower(), f"Could not find a suggestion for '{partial_text}'.")
+    return suggestions.get(partial_text.strip().lower(), f"Could not find a suggestion for '{partial_text}'.")
