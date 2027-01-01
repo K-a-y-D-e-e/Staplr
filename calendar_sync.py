@@ -78,7 +78,7 @@ def take_due_reminders(now=None):
     with _file_lock:
         events = load_events()
         for event in events:
-            if not event.get("reminder") or event.get("notified"):
+            if not isinstance(event, dict) or not event.get("reminder") or event.get("notified"):
                 continue
             try:
                 due = datetime.datetime.strptime(f"{event['date']} {event['time']}", "%Y-%m-%d %H:%M")
